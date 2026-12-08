@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>변화 판정</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/print.css" media="print">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+<script src="assets/common.js"></script>
+</head>
+<body>
+<div class="app">
+  <nav class="nav" id="ea-nav" aria-label="페이지"></nav>
+  <div class="main">
+    <header class="topbar" id="ea-topbar"></header>
+    <main class="page" id="ea-page"></main>
+  </div>
+</div>
+<script>
+EA.boot({ id: "change", title: "변화 판정", group: "보기" }, (v) => {
+  const U = EA.ui, F = EA.fmt, M = v.meta, S = v.summary, esc = EA.esc;
+  if (!v.modules.change) { EA.html("#ea-page", `<section class="card">${U.notBuilt("change")}</section>`); return; }
+  const ms = v.metrics, R = v.rules.change || {};
+  const nameOf = (id) => (v.metricById[id] ? v.metricById[id].name : id);
+
+  // 판정 코드 → 회의에서의 뜻 (판정은 스냅샷 그대로, 여기서 다시 세지 않는다)
+  const say = (m) => m.gray ? "원천 데이터를 확인하기 전에는 말하지 않음"   // 품질 검사 차단 지표는 판정과 무관
+    : m.verdict === "real" ? (m.flags.includes("작은 변화") ? "말해도 됨 — 작은 변화" : "말해도 됨")
+    : m.verdict === "noise" ? "변화라고 말하지 않음" : "아직 말할 수 없음";
+  const flagPills = (m) => m.flags.map((f) => `<span class="verdict verdict--flag">${EA.icon("flag")}${esc(f)}</span>`).join(" ");
+
+  // 점검 목록 — 공통 목록(데이터 성숙도 · 표본 · 통계적 유의성 · 믹스 효과)에 방향 · 실질적 크기를 더한다
+  function checks(m) {
+    const c = m.checks, ch = c.chance || {}, list = m.checkList.filter((x) => x.id !== "confounding").map((x) => Object.assign({}, x));
+    const chance = list.find((x) => x.id === "chance");
+    if (chance && !ch.skipped) {
+      if (ch.method === "two_proportion_z") {
+        chance.note = `두 비율 검정 — 차이 ${F.pp(ch.diff_pp)}, ${F.share(ch.ci_level)} 구간 ${F.ci(ch.ci_pp, "%")}, ${F.pEq(ch.p)} (유의수준 ${ch.alpha})`;
+      } else if (ch.outside) {
+        chance.note += ` · ${M.compare_label} 대비 ${ch.same_direction ? "같은 방향" : "같은 방향이 아님"}`;
+        if (!ch.same_direction) { chance.status = "off"; chance.state = `한계 ${ch.position} · 방향 다름`; }
+      }
+    }
+    if (!m.show) return list.filter((x) => x.id !== "chance");   // 숨기는 값은 검정 숫자도 보이지 않는다
+    const p = c.practical, real = m.verdict === "real";   // «작은 변화» 표시는 유의한 변화에만 붙는다
+    if (p) list.push({ id: "practical", label: "실질적 크기",
+      status: p.small === null ? "skip" : !real ? "off" : p.small ? "flag" : "pass",
+      state: p.small === null ? "해당 없음" : p.small ? (real ? "작은 변화" : "기준 미만") : "기준 이상",
+      note: p.why + (real || p.small === null ? "" : " (참고 — 판정에 쓰지 않음)") });
+    const mix = m.checkList.find((x) => x.id === "confounding");
+    // «믹스 효과» 표시는 유의한 변화에만 붙는다 — 다른 판정에서는 점검 결과를 참고로만 보인다
+    if (mix) list.push(real ? mix : Object.assign({}, mix, { status: "off", state: mix.status === "flag" ? "기준 이상" : "기준 미만", note: mix.note + " (참고 — 표시를 붙이지 않음)" }));
+    else if (m.cur.numerator != null) list.push({ id: "confounding", label: "믹스 효과", status: "skip", state: "점검 전",
+      note: v.modules.segments ? "이 지표의 분해 결과가 없습니다" : "기여도 분석(pipeline/segments.py)을 세운 뒤에 점검합니다" });
+    return list;
+  }
+
+  const limits = (R.practical && R.practical.min_rel_pct) || {};
+  const ruleRows = [
+    { step: "1 데이터 성숙도", rule: `주기 끝 + 정의서의 성숙 기간이 데이터 최신 날짜 이내 (정의서에 없으면 ${(R.observation || {}).default_maturity_days}일)`, out: "아니면 판단 보류" },
+    { step: "2 표본", rule: `두 주기 모두 사건 ${(R.sample || {}).min_events}건 이상 · 정의서의 최소 표본. 관리도는 직전 주기 ${(R.sample || {}).min_history}개 이상`, out: "아니면 판단 보류" },
+    { step: "3 비율 지표", rule: `두 비율 검정 p < ${(R.chance || {}).alpha}`, out: "미만이면 유의한 변화, 아니면 노이즈" },
+    { step: "3 그 밖의 지표", rule: `관리도(XmR) 한계 = 직전 주기 중심 ± ${((R.chance || {}).xmr || {}).k} × 평균 이동 범위${((R.chance || {}).xmr || {}).require_same_direction ? `, 그리고 ${M.compare_label} 대비 같은 방향` : ""}`, out: "모두 맞으면 유의한 변화, 아니면 노이즈" },
+    { step: "4 실질적 크기", rule: `${M.compare_label} 대비 상대 변화 기준 — ${Object.entries(limits).map(([id, x]) => `${nameOf(id)} ${x}%`).join(" · ")}`, out: "유의한 변화가 기준 미만이면 «작은 변화» 표시" },
+    { step: "5 믹스 효과", rule: `믹스 비중 ${F.share((R.confounding || {}).mix_share_flag)} 이상 (믹스 비중이 가장 큰 차원)`, out: "유의한 변화가 기준 이상이면 «믹스 효과» 표시" },
+  ];
+
+  EA.html("#ea-page", `
+    <section class="card">
+      <div class="card__head"><div><h2 class="card__title">${esc(M.compare_label)} 대비 변화, 말해도 되나</h2><p class="card__sub">${esc(M.period_label)} · 비교 ${esc(M.prev_label || "")} · 지표 ${ms.length}개</p></div>${U.verdictTally(S.verdict_counts)}</div>
+      <div class="card__body" style="display:grid;gap:var(--s4)">
+        <div id="t-verdict"></div>
+        ${U.sentences(["유의한 변화: 회의에서 말해도 됩니다", "노이즈: 변화라고 말하지 않습니다", "판단 보류: 아직 말할 수 없습니다", "어느 판정도 왜 움직였는지는 말하지 않습니다"])}
+      </div>
+      ${U.sourceFooter({ rule: M.judge_rule, snapshot_at: M.snapshot_at })}
+    </section>
+
+    <section class="card">
+      <div class="card__head"><div><h3 class="card__title">판정 절차와 기준값</h3><p class="card__sub">스냅샷 rules_snapshot.change — 값의 이유는 rules/judge.yaml 의 주석</p></div></div>
+      <div class="card__body"><div id="t-rules"></div></div>
+      ${U.sourceFooter({ rule: M.judge_rule })}
+    </section>
+
+    <section class="section">
+      ${U.sectionHead("지표별 판정 근거", `위에서 아래로 점검 순서 · 그래프는 직전 ${M.window}${M.unit_word}와 ${M.this_label} (점선 · 띠는 관리 한계, 비율 지표는 값만)`)}
+      <div style="display:grid;gap:var(--s4)">${ms.map((m) => `
+        <section class="card" id="m-${esc(m.id)}" data-verdict="${esc(m.verdict)}">
+          <div class="card__head"><div><h3 class="card__title">${esc(m.name)}</h3><p class="card__sub">${esc(m.reason || "")}</p></div><div class="tagrow">${U.verdictBadge(m.verdict)}${flagPills(m)}</div></div>
+          <div class="card__body" style="display:grid;gap:var(--s4)">
+            ${m.gray ? U.alertBand("gate", { title: m.display.gray_text || "원천 데이터 확인 필요", body: esc((m.display.blocked_tables || []).join(", ")) }) : ""}
+            ${U.kv([
+              [M.this_label, U.metricValue(m, "current")],
+              [M.compare_label, m.show ? U.metricValue(m, "previous") : "—"],
+              ["변화", m.show ? esc(U.changeText(m)) : "—"],
+              [M.baseline_label, m.show ? U.metricValue(m, "baseline") : "—"],
+              ["회의에서", esc(say(m))],
+            ])}
+            <div class="grid">
+              <div class="span-6">${U.evidenceList(checks(m))}</div>
+              <div class="span-6" style="display:grid;gap:var(--s3);align-content:start">
+                ${m.show ? `<div id="c-${esc(m.id)}" class="chart chart--sm" role="img" aria-label="${esc(m.name)} 판정 그래프"></div>` : `<p class="muted">${esc(m.hiddenText || "값 없음")}</p>`}
+                ${m.show && m.checks.chance && m.checks.chance.ci_pp ? `<div id="ci-${esc(m.id)}"><p class="card__sub">${esc(M.compare_label)} 대비 차이와 ${F.share(m.checks.chance.ci_level)} 신뢰구간 (세로선 0)</p></div>` : ""}
+                ${U.sentences(m.evidence)}
+              </div>
+            </div>
+          </div>
+          ${U.sourceFooter(Object.assign({ rule: M.judge_rule }, m.source))}
+        </section>`).join("")}
+      </div>
+    </section>
+
+    <footer class="page__foot"><span>스냅샷 <code>${esc(v.file)}</code></span><span>스냅샷 시각 ${esc(F.datetime(M.snapshot_at))}</span></footer>
+  `);
+
+  U.dataTable("#t-verdict", { caption: "지표별 판정", rows: ms, sortable: false, columns: [
+    { key: "name", label: "지표", strong: true, format: (x, r) => `<a href="#m-${esc(r.id)}">${esc(x)}</a>` },
+    { key: "previous", label: M.compare_label, type: "num", format: (x, r) => (r.show ? U.metricValue(r, "previous") : "—") },
+    { key: "current", label: M.this_label, type: "num", format: (x, r) => U.metricValue(r, "current") },
+    { key: "change", label: "변화", type: "num", format: (x, r) => (r.show ? esc(U.changeText(r)) : "—") },
+    { key: "verdict", label: "판정", format: (x, r) => `${U.verdictBadge(x)} ${flagPills(r)}` },
+    { key: "say", label: "회의에서", wrap: true, format: (x, r) => `${esc(say(r))}<span class="cell-sub">${esc(r.reason || "")}</span>` },
+  ] });
+  U.dataTable("#t-rules", { caption: "판정 절차", rows: ruleRows, sortable: false, dense: true, columns: [
+    { key: "step", label: "순서", strong: true },
+    { key: "rule", label: "점검과 기준", wrap: true },
+    { key: "out", label: "결과", wrap: true },
+  ] });
+
+  ms.filter((m) => m.show).forEach((m) => {
+    EA.charts.control(`#c-${m.id}`, m, { currentPeriod: M.period_start, cycle: v.cycle });
+    const ch = m.checks.chance || {};
+    if (ch.ci_pp) {
+      const span = Math.max(Math.abs(ch.ci_pp[0]), Math.abs(ch.ci_pp[1])) * 1.2;
+      EA.$(`#ci-${m.id}`).insertAdjacentHTML("beforeend",
+        U.ciBar(ch.diff_pp, ch.ci_pp, [-span, span], m.verdict).replace("95% 구간", `${F.share(ch.ci_level)} 구간`));
+    }
+  });
+  if (location.hash) { const target = document.getElementById(location.hash.slice(1)); if (target) target.scrollIntoView(); }
+});
+</script>
+</body>
+</html>

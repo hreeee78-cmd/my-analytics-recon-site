@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>실험 현황</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/print.css" media="print">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+<script src="assets/common.js"></script>
+</head>
+<body>
+<div class="app">
+  <nav class="nav" id="ea-nav" aria-label="페이지"></nav>
+  <div class="main">
+    <header class="topbar" id="ea-topbar"></header>
+    <main class="page" id="ea-page"></main>
+  </div>
+</div>
+<script>
+EA.boot({ id: "experiments", title: "실험 현황", group: "보기" }, (v) => {
+  const U = EA.ui, F = EA.fmt, esc = EA.esc;
+  if (!v.modules.experiments) { EA.html("#ea-page", `<section class="card">${U.notBuilt("experiments")}</section>`); return; }
+  const E = v.experiments, X = E.items || [], R = E.rules || {}, reg = (v.registry && v.registry.items) || [];
+  const M = v.meta;
+  const rate = (x) => F.share(x, 2);
+  const frac = (a) => (a && a.x != null ? `${F.num(a.x)} / ${F.num(a.n)}` : "—");
+  const ciLabel = `${F.share(1 - R.alpha)} 구간`;
+  const bar = (diff, ci, tone) => {
+    const span = Math.max(Math.abs(ci[0]), Math.abs(ci[1])) * 1.2 || 1;
+    return U.ciBar(diff, ci, [-span, span], tone).replace("95% 구간", ciLabel);
+  };
+  const tone = (e) => (e.verdict === "차이있음" ? "real" : e.verdict === "차이없음" ? "noise" : "hold");
+  const flagPills = (e) => (e.flags || []).map((f) => `<span class="verdict verdict--flag">${EA.icon("flag")}${esc(f)}</span>`).join(" ");
+  const badge = (e) => `${U.expBadge(e.verdict, e.verdict_label)} ${flagPills(e)}`;
+  const prevText = (e) => `${F.dateFull(e.previous.as_of)} «${e.previous.verdict_label}»${e.verdict_changed ? " → 바뀜" : " → 같음"}`;
+  const tally = X.reduce((a, e) => { a[e.verdict_label] = (a[e.verdict_label] || 0) + 1; return a; }, {});
+  const changed = X.filter((e) => e.verdict_changed);
+  const stepName = { srm: "1 배정", sig: "2 유의성", guard: "3 가드레일", novelty: "4 노벨티", power: "5 검정력" };
+
+  const gates = () => `<div class="gates">
+    <div class="gates__head"><b>실험</b></div>
+    ${E.order.map((o) => `<div class="gates__head" title="${esc(o.why)}"><b>${esc(stepName[o.id] || o.id)}</b></div>`).join("")}
+    ${X.map((e) => `<div class="gates__exp"><b><a href="#x-${esc(e.id)}">${esc(e.id)}</a></b><small>${esc(e.verdict_label)}</small></div>
+      ${E.order.map((o) => { const c = (e.checks || []).find((x) => x.id === o.id) || { state: "skip", label: e.status, note: "" };
+        return U.gateCell(c.state, c.label, ""); }).join("")}`).join("")}
+  </div>`;
+
+  function results(e) {
+    if (!e.test) {
+      if (e.verdict !== "무효") return `<p class="muted">${esc(e.title || e.verdict_label)}</p>`;
+      return `${U.alertBand("gate", { title: "A/B 결과는 싣지 않습니다", body: "배정 점검에 걸려 단계 도달 비율 · 가드레일 · 구간별 효과를 스냅샷에 담지 않았습니다. 아래는 배정 수까지입니다." })}<div id="d-${esc(e.id)}"></div>`;
+    }
+    const t = e.test, g = e.guardrail, m = e.measure;
+    return `
+      ${U.kv([
+        ["A (control)", rate(t.rate_A), frac(m.A)],
+        ["B (treatment)", rate(t.rate_B), frac(m.B)],
+        ["차이", F.pp(t.diff_pp), `상대 ${F.pct(t.lift_pct)}`],
+        ["p", F.p(t.p), `유의수준 ${R.alpha}`],
+      ])}
+      <div><p class="card__sub">주지표 차이와 ${ciLabel} (%p, 세로선 0): ${F.ci(t.ci95_pp, "%")}</p>${bar(t.diff_pp, t.ci95_pp, tone(e))}</div>
+      ${g && g.A ? `<div><p class="card__sub">가드레일 ${esc(g.name)} — ${esc(e.target_funnel_step)}까지 간 거래 중 취소된 비율${g.evaluated ? "" : " · 확인 불가"}</p>
+        ${U.kv([
+          ["A", rate(g.rate_A), frac(g.A)],
+          ["B", rate(g.rate_B), frac(g.B)],
+          ["차이", F.pp(g.diff_pp), F.pEq(g.p)],
+          ["진입 거래당 (참고)", `${rate(g.per_visitor.A.x / g.per_visitor.A.n)} · ${rate(g.per_visitor.B.x / g.per_visitor.B.n)}`, "A · B"],
+        ])}
+        <p class="card__sub">차이의 ${ciLabel}: ${F.ci(g.ci95_pp, "%")}</p>${bar(g.diff_pp, g.ci95_pp, "hold")}
+        ${g.note ? `<p class="muted">${esc(g.note)}</p>` : ""}</div>` : g ? `<p class="muted">가드레일 ${esc(g.name)}: ${esc(g.note || "")}</p>` : ""}
+      <div><p class="card__sub">배정일 기준 구간별 상대 효과 (%)</p>${e.novelty ? `<div id="n-${esc(e.id)}" class="chart chart--sm" role="img" aria-label="${esc(e.id)} 구간별 상대 효과"></div>` : `<p class="muted">구간이 모자라 점검하지 않았습니다 (관찰 ${F.num(m.observed_days)}일)</p>`}</div>
+      <div><p class="card__sub">입수 경로별 — 참고. 판정에 쓰지 않습니다</p><div id="d-${esc(e.id)}"></div></div>`;
+  }
+
+  // 필요 표본 크기 · 실험 기간 — 스냅샷의 sample_plan 을 읽기만 한다
+  const planRows = X.map((e) => ({ id: e.id, name: e.name, kind: "끝난 실험", plan: e.sample_plan,
+    none: e.verdict === "무효" ? "배정 점검에 걸려 계산하지 않음" : "계산 없음" }))
+    .concat(reg.filter((r) => r.status === "설계 중").map((r) => ({ id: r.id, name: r.title, kind: r.status, plan: r.sample_plan, base: r.baseline, none: "기준 비율 없음" })));
+  const designs = planRows.filter((r) => r.base && r.plan);
+  const cell = (f) => (x) => (x && x[f] != null ? F.num(x[f]) : "—");
+  const detect = (x, r) => (!x ? `<span class="faint">${esc(r.none)}</span>`
+    : esc(x.detectable_in_plan == null ? "확인 불가" : x.detectable_in_plan ? "검출할 수 있음" : "검정력 부족"));
+  const planCard = () => `<section class="card" id="plan">
+      <div class="card__head"><div><h3 class="card__title">필요 표본 크기 · 실험 기간</h3><p class="card__sub">끝난 실험은 판정 기준의 최소 검출 효과와 계획 기간으로(관찰한 control 비율 · 하루 입수 거래 수), 설계 중 실험은 재실험용 최소 검출 효과와 최대 기간으로 계산합니다</p></div></div>
+      <div class="card__body" style="display:grid;gap:var(--s4)">${v.modules.sample_size ? `
+        ${designs.map((r) => U.alertBand("info", { title: `${r.id} ${r.name}: ${r.plan.label}`, body: `${esc(r.plan.why)}. 기준값 측정 기간 ${esc(r.base.window)} — ${esc(r.base.how)}` })).join("")}
+        <div id="t-plan"></div>
+        ${U.sentences([
+          "«검출할 수 있음»은 적어 둔 비율 · 하루 입수 거래 수이면 기간 안에 표본이 찬다는 뜻입니다. 실제 배정 대상 거래 · 지금 입수량 · 겹치는 실험은 보지 않습니다",
+          "설계 중 실험의 비율 · 입수 거래 수는 레지스트리에 적은 값이라 매주 돌려도 저절로 바뀌지 않습니다",
+        ])}` : U.notBuilt("sample_size")}</div>
+      ${U.sourceFooter({ rule: "rules/judge.yaml experiments · rules/experiments.yaml baseline", snapshot_at: M.snapshot_at })}
+    </section>`;
+
+  EA.html("#ea-page", `
+    <section class="card">
+      <div class="card__head"><div><h2 class="card__title">실험 ${X.length}건</h2><p class="card__sub">판정 기준일 ${esc(F.dateFull(E.as_of))} · 지난 시점 ${esc(F.dateFull(E.previous_as_of))} · ${esc(Object.entries(tally).map(([k, n]) => `${k} ${n}`).join(" · "))}</p></div></div>
+      <div class="card__body" style="display:grid;gap:var(--s4)">
+        ${changed.length ? changed.map((e) => U.alertBand("info", { title: `${e.id} ${e.name}: 판정이 바뀌었습니다`, body: `${esc(F.dateFull(e.previous.as_of))} «${esc(e.previous.verdict_label)}» → ${esc(F.dateFull(E.as_of))} «${esc(e.verdict_label)}»` })).join("") : `<p class="muted">지난 시점 이후 판정이 바뀐 실험이 없습니다.</p>`}
+        <div id="t-exp"></div>
+      </div>
+      ${U.sourceFooter({ rule: "rules/judge.yaml experiments", tables: ["experiments", "experiment_assignments", "experiment_events"], snapshot_at: M.snapshot_at, note: "주간 · 월간 모두 데이터 마감일까지의 데이터로 판정합니다" })}
+    </section>
+
+    ${planCard()}
+
+    <section class="card">
+      <div class="card__head"><div><h3 class="card__title">점검 단계</h3><p class="card__sub">${esc(R.no_early_stop)}</p></div></div>
+      <div class="card__body" style="display:grid;gap:var(--s4)">${gates()}<div id="t-order"></div></div>
+      ${U.sourceFooter({ rule: "rules/judge.yaml experiments", note: "값의 이유는 파일의 주석" })}
+    </section>
+
+    <section class="section">
+      ${U.sectionHead("실험별 근거", "분모: 배정 거래 중 진입 단계(입수 · 검토대기)에 온 거래 · 가드레일 분모: 그중 목표 단계(자동매칭 · 당일확정)까지 간 거래 · A = control, B = treatment")}
+      <div class="cardlist">${X.map((e) => `
+        <section class="card" id="x-${esc(e.id)}">
+          <div class="card__head"><div><h3 class="card__title">${esc(e.id)} ${esc(e.name)}</h3><p class="card__sub">${esc(e.title || "")}</p></div><div class="tagrow">${badge(e)}</div></div>
+          <div class="card__body" style="display:grid;gap:var(--s4)">
+            <p>${esc(e.hypothesis || "")}</p>
+            ${U.kv([
+              ["기간", esc(F.range(e.start_date, e.end_date)), `${F.num(e.planned_days)}일 계획`],
+              ["단계", esc(e.measure ? e.measure.metric : e.target_funnel_step)],
+              ["배정 A · B", e.measure ? `${F.num(e.measure.assign.A)} · ${F.num(e.measure.assign.B)}` : "—", e.srm ? `SRM ${F.pEq(e.srm.p)}` : ""],
+              ["지난 시점", esc(prevText(e))],
+            ])}
+            <div class="grid">
+              <div class="span-6" style="display:grid;gap:var(--s3);align-content:start">
+                ${U.evidenceList((e.checks || []).map((c) => ({ label: stepName[c.id] || c.id, status: c.state === "fail" ? (c.id === "power" ? "hold" : "flag") : c.state === "na" ? "skip" : c.state, state: c.label, note: c.note })))}
+                ${U.sentences(e.why)}
+              </div>
+              <div class="span-6" style="display:grid;gap:var(--s4);align-content:start">${results(e)}</div>
+            </div>
+          </div>
+          ${U.sourceFooter({ rule: "rules/judge.yaml experiments", tables: ["experiment_assignments", "experiment_events"] })}
+        </section>`).join("")}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card__head"><div><h3 class="card__title">실험 레지스트리 ${reg.length}건</h3><p class="card__sub">사람이 적은 가설과 기준을 그대로 싣습니다. 끝난 실험의 성공 · 반증 · 보류 문장은 실험이 끝난 뒤에, 설계 중 실험의 문장은 시작 전에 적었습니다</p></div></div>
+      <div class="card__body"><div id="t-reg"></div></div>
+      ${U.sourceFooter({ rule: (v.registry && v.registry.file) || "rules/experiments.yaml" })}
+    </section>
+
+    <section class="card">
+      <div class="card__head"><div><h3 class="card__title">읽을 때 알아 둘 것</h3></div></div>
+      <div class="card__body">${U.sentences([
+        "가드레일에 걸리지 않았거나 확인 불가인 것은 가드레일 지표가 그대로라는 뜻이 아닙니다",
+        "취소 이벤트는 실험 종료일까지만 있어, 마지막 며칠에 자동매칭 · 당일확정된 거래의 취소는 덜 잡혔을 수 있습니다",
+        "자동매칭 · 당일확정까지 간 거래는 처치 뒤에 나뉜 집단이라 가드레일의 두 분모는 구성이 다를 수 있습니다",
+        "노벨티 점검의 구간별 값은 표본이 작아 흔들립니다. 구간 값을 함께 읽습니다",
+        "판정은 어디에서 차이가 났는지까지만 말하고, 왜 났는지는 말하지 않습니다",
+      ])}</div>
+    </section>
+
+    <footer class="page__foot"><span>스냅샷 <code>${esc(v.file)}</code></span><span>스냅샷 시각 ${esc(F.datetime(M.snapshot_at))}</span></footer>
+  `);
+
+  U.dataTable("#t-exp", { caption: "실험 요약", rows: X, sortable: false, columns: [
+    { key: "id", label: "실험", strong: true, wrap: true, format: (x, r) => `<a href="#x-${esc(x)}">${esc(x)}</a><span class="cell-sub">${esc(r.name)}</span>` },
+    { key: "measure", label: "단계", wrap: true, format: (x) => esc(x ? x.metric : "—") },
+    { key: "test", label: "A → B", type: "num", format: (x) => (x ? `${rate(x.rate_A)} → ${rate(x.rate_B)}` : "—") },
+    { key: "test", label: "상대 효과", type: "num", format: (x) => (x ? F.pct(x.lift_pct) : "—") },
+    { key: "verdict", label: "판정", wrap: true, format: (x, r) => badge(r) },
+    { key: "previous", label: "지난 시점", wrap: true, format: (x, r) => esc(prevText(r)) },
+  ] });
+  if (v.modules.sample_size) U.dataTable("#t-plan", { caption: "필요 표본 크기 · 실험 기간", rows: planRows, sortable: false, dense: true, columns: [
+    { key: "id", label: "실험", strong: true, wrap: true, format: (x, r) => `${esc(x)}<span class="cell-sub">${esc(r.name)}</span><span class="cell-sub">${esc(r.kind)}</span>` },
+    { key: "plan", label: "기준 비율", type: "num", format: (x) => (x ? rate(x.base_rate) : "—") },
+    { key: "plan", label: "최소 검출 효과 (상대)", type: "num", format: (x) => (x ? `${F.num(x.mde_relative_pct)}%` : "—") },
+    { key: "plan", label: "그룹당 필요", type: "num", format: cell("need_per_group") },
+    { key: "plan", label: "하루 입수 거래", type: "num", format: (x) => (x && x.traffic_per_day != null ? F.num(x.traffic_per_day, 1) : "—") },
+    { key: "plan", label: "필요 일수", type: "num", format: cell("days_needed") },
+    { key: "plan", label: "계획 · 최대 일수", type: "num", format: cell("planned_days") },
+    { key: "plan", label: "검출 가능", wrap: true, format: detect },
+  ] });
+  U.dataTable("#t-order", { caption: "판정 절차", rows: E.order, sortable: false, dense: true, columns: [
+    { key: "id", label: "순서", strong: true, format: (x) => esc(stepName[x] || x) },
+    { key: "text", label: "점검과 기준", wrap: true },
+    { key: "why", label: "이유", wrap: true },
+  ] });
+  U.dataTable("#t-reg", { caption: "실험 레지스트리", rows: reg, sortable: false, dense: true, columns: [
+    { key: "id", label: "실험", strong: true, wrap: true, format: (x, r) => `${esc(x)}<span class="cell-sub">${esc(r.status)}</span>` },
+    { key: "hypothesis", label: "가설", wrap: true },
+    { key: "primary_metric", label: "주지표", wrap: true, format: (x) => `${esc(x.name)}<span class="cell-sub">${esc(x.scope)}</span>` },
+    { key: "success", label: "성공 · 반증 · 보류", wrap: true, format: (x, r) => `${esc(x)}<span class="cell-sub">반증: ${esc(r.falsify)}</span><span class="cell-sub">보류: ${esc(r.hold)}</span>` },
+    { key: "guardrails", label: "가드레일", wrap: true, format: (x) => esc((x || []).map((g) => g.name).join(", ")) },
+  ] });
+  X.forEach((e) => {
+    if (e.by_device && e.by_device.length) {
+      const cols = [{ key: "device", label: "입수 경로", strong: true },
+        { key: "assign", label: "배정 A · B", type: "num", format: (x) => `${F.num(x.A)} · ${F.num(x.B)}` }];
+      if (e.test) cols.push(
+        { key: "A", label: "A 달성 / 진입", type: "num", format: (x) => frac(x) },
+        { key: "B", label: "B 달성 / 진입", type: "num", format: (x) => frac(x) },
+        { key: "lift_pct", label: "상대 효과", type: "num", format: (x, r) => (r.sample_ok ? F.pct(x) : "표본 부족") });
+      U.dataTable(`#d-${e.id}`, { caption: `${e.id} 입수 경로별`, rows: e.by_device, sortable: false, dense: true, columns: cols });
+    }
+    if (e.novelty) EA.charts.columns(`#n-${e.id}`, { categories: e.novelty.buckets.map((b) => b.label), data: e.novelty.buckets.map((b) => b.lift), decimals: 1, unit: "%", name: "상대 효과" });
+  });
+  if (location.hash) { const target = document.getElementById(location.hash.slice(1)); if (target) target.scrollIntoView(); }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>목표 페이스</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/print.css" media="print">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+<script src="assets/common.js"></script>
+</head>
+<body>
+<div class="app">
+  <nav class="nav" id="ea-nav" aria-label="페이지"></nav>
+  <div class="main">
+    <header class="topbar" id="ea-topbar"></header>
+    <main class="page" id="ea-page"></main>
+  </div>
+</div>
+<script>
+// 목표 페이스 — 스냅샷 forecast 절(SCHEMA.md 10 · 10.1)만 읽는다. 숫자를 다시 세지 않고, 방법 · 목표는 rules/forecast.yaml · rules/targets.yaml 에서 온다.
+// 위에서 아래로: 답(제목 + 네 줄) → 진도 · 월말 · 필요한 하루 → 월말 도착 지점 → 누적 페이스 → 시나리오 표 → 왜 모자라나(폭포 · 고객 · 채널) → 6주 판정 · 비교 기간 → 근거 문장
+EA.boot({ id: "forecast", title: "목표 페이스", group: "전망" }, (v) => {
+  const U = EA.ui, F = EA.fmt, esc = EA.esc, fc = v.forecast;
+  if (!fc) {
+    // 월간 배치는 기준일이 말일이라 전망을 내지 않는다(rules/forecast.yaml cycles)
+    EA.html("#ea-page", `<section class="card">${v.cycle === "monthly"
+      ? U.emptyState({ icon: "info", title: "월말 전망은 주간 배치에서만 계산합니다",
+          body: `월간 주기는 기준일이 그 달 말일이라 남은 날이 없습니다. <a href="${EA.link("forecast.html", { period: "weekly" })}">주간으로 보기</a> · 기준은 <code>rules/forecast.yaml</code>의 <code>cycles</code>.` })
+      : U.notBuilt("forecast")}</section>`);
+    return;
+  }
+  const u = fc.unit, val = (x) => F.value(x, u);
+  const SM = (v.rules.display || {}).short_money;                 // rules/display.yaml short_money — 큰 금액 줄여 쓰기
+  const sh = (x) => F.short(x, SM) + (u ? " " + u : "");
+  const big = (x) => (x == null ? "—" : `<span title="${esc(val(x))}">${esc(F.short(x, SM))}<small>${esc(u)}</small></span>`);
+  const methods = [fc.baseline].concat(fc.scenarios);
+  const req = fc.required || {}, tg = fc.target, pg = fc.progress;
+  const month = F.month(fc.month_start);
+  const cmp = Object.fromEntries((req.compare || []).map((c) => [c.to, c]));
+  const swatch = (i) => `<i class="swatch" style="color:var(--series-${i + 2})"></i>`;
+  // 방법 설명 — params 의 숫자를 그대로 옮긴다. 창 이름(window_label)은 규칙에서
+  const how = (s) => {
+    const p = s.params || {};
+    if (s.method === "same_weekday_mean") return `남은 날마다 ${p.window_label || `직전 ${p.weeks}주`}(${F.range(p.window[0], p.window[1])})의 같은 요일 평균`;
+    if (s.method === "recent_daily_mean") return `${p.window_label || `직전 ${p.days}일`}(${F.range(p.window[0], p.window[1])}) 하루 평균 ${val(p.daily_mean)} × 남은 날`;
+    if (s.method === "last_year_shape") return `${F.month(p.last_year_month + "-01")} 1일 ~ ${F.date(p.last_year_to)}이 그달 전체의 ${F.share(p.share, 1)} — 이달 누적 ÷ 이 비중`;
+    return s.method;
+  };
+  const obs = fc.observation || {};
+  const defFile = (v.defs[fc.metric] || {}).file || `workspace/semantic/metrics/${fc.metric}.yaml`;
+  const source = { definition: defFile, rule: "rules/forecast.yaml · rules/targets.yaml", snapshot_at: v.meta.snapshot_at };
+  const b = fc.baseline;
+  const alt = dvRange();
+  const dv = fc.drivers;
+  const cl = dv ? dv.compare_label : "";
+  const tags = (ks) => `<span class="tags">${(ks || []).map((k) => U.srcTag(k)).join("")}</span>`;
+  const rng = (p) => F.range(p.start, p.end);
+  function dvRange() { const id = ((fc.drivers || {}).rules || {}).answer_range; return fc.scenarios.find((s) => s.id === id) || null; }
+
+  /* ---------- 1. 답 — 제목 한 줄 + 네 줄. 줄마다 문장 조각 뒤에 그 조각의 출처 ---------- */
+  const MORE = { what: "#d-split", who: "#d-who", where: "#d-where", act: "#d-judge" };
+  const answer = dv && dv.answer && dv.answer.title ? `
+    <section class="card answer" aria-label="회의 답">
+      <div class="answer__head"><h2 class="answer__title">${esc(dv.answer.title)}</h2>${tags(["auto"])}</div>
+      ${dv.answer.sub ? `<p class="answer__sub">${dv.answer.sub.parts.map((p) => `<span class="answer__part">${esc(p.text)}${U.srcTag(p.tag)}</span>`).join("")}</p>` : ""}
+      <dl class="answer__lines">${dv.answer.lines.map((l) => `<div class="answer__line"><dt>${esc(l.label)}</dt>
+        <dd>${(l.parts || [{ text: l.text, tag: (l.tags || [])[0] }]).map((p) => `<span class="answer__part">${esc(p.text)}${U.srcTag(p.tag)}</span>`).join("")}</dd>
+        ${MORE[l.id] ? `<a class="answer__more" href="${MORE[l.id]}">자세히 ↓</a>` : "<span></span>"}</div>`).join("")}</dl>
+      <p class="answer__note">«${esc((dv.rules.labels || {}).what || "무엇이")}» 줄은 매출을 주문 수 × 객단가로 나눠 본 위치입니다 — 왜 그렇게 움직였는지는 이 데이터로 알 수 없습니다.
+        꼬리표 ${U.srcTag("judge")} 6주 판정 결과에서 옮긴 것 · ${U.srcTag("human")} 사람이 정한 값 · 항목 · ${U.srcTag("auto")} 이 스냅샷에서 자동 계산한 것</p>
+    </section>` : "";
+
+  /* ---------- 2. 진도 · 월말 · 필요한 하루 ---------- */
+  const stats = `
+    <section class="grid">
+      <div class="card stat span-6">
+        <div class="stat__label">${esc(pg ? pg.label : "목표 진도")} ${U.srcTag("auto")}</div>
+        <div class="stat__value" data-f="progress">${pg ? `${F.num(pg.pct, 1)}<small>% · 목표 대비</small>` : big(fc.to_date.value)}</div>
+        <div class="stat__sub">누적 <b title="${esc(val(fc.to_date.value))}">${esc(sh(fc.to_date.value))}</b> (${esc(F.range(fc.to_date.start, fc.to_date.end))}, ${fc.days_elapsed}일 · 하루 평균 ${esc(sh(fc.to_date.daily_mean))})
+          ÷ ${tg ? `목표 <b title="${esc(val(tg.value))}">${esc(sh(tg.value))}</b> ${U.srcTag("human")}` : "목표 없음"}</div>
+        ${pg ? U.bullet({ pct: pg.pct, label: pg.label, marks: pg.marks, end: `목표 ${esc(sh(pg.target))} = 100%` }) : ""}
+        <div class="stat__sub">${pg && pg.marks.length ? `막대가 비교선보다 짧으면 그 기준보다 진도가 늦습니다 · ${pg.marks.map((m) => `${esc(m.label)} = ${esc(m.why)}`).join(" · ")}` : ""}</div>
+      </div>
+      <div class="card stat stat--lead span-3">
+        <div class="stat__label">${swatch(0)}${esc(b.label)} <span class="status-pill status-pill--run">회의 기준</span> ${U.srcTag("auto")}</div>
+        <div class="stat__value" data-f="baseline">${big(b.month_end)}</div>
+        <div class="stat__sub">${b.month_end == null ? esc(b.why || "") : tg ? `목표의 <b>${F.num(b.vs_target_pct, 1)}%</b> · 목표까지 <b title="${esc(val(b.gap_to_target))}">${esc(sh(b.gap_to_target))}</b>` : "목표 없음"}
+          ${alt && alt.month_end != null ? `<br>${swatch(fc.scenarios.indexOf(alt) + 1)}${esc(alt.label)} <b title="${esc(val(alt.month_end))}">${esc(sh(alt.month_end))}</b>${tg ? ` (${F.num(alt.vs_target_pct, 1)}%)` : ""}` : ""}</div>
+      </div>
+      <div class="card stat span-3">
+        <div class="stat__label"><i class="swatch swatch--dot" style="color:var(--ink-2)"></i>${esc(req.label || "남은 날 필요한 하루 매출")} ${U.srcTag("auto")}</div>
+        <div class="stat__value" data-f="required">${big(req.daily)}</div>
+        <div class="stat__sub">${req.daily == null ? esc(req.why || "") : `남은 ${fc.days_left}일 · 목표 − 누적 <b title="${esc(val(req.remaining_total))}">${esc(sh(req.remaining_total))}</b>
+          ${cmp.to_date ? `<br>이달 하루 평균(${esc(sh(cmp.to_date.daily))})보다 <b>${F.pct(cmp.to_date.pct)}</b>` : ""}
+          ${cmp[b.id] ? `<br>${esc(b.label)}의 하루 평균(${esc(sh(cmp[b.id].daily))})보다 <b>${F.pct(cmp[b.id].pct)}</b>` : ""}`}</div>
+      </div>
+    </section>`;
+
+  EA.html("#ea-page", `
+    ${obs.ok === false ? U.alertBand("sample", { title: "이달 누적이 아직 확정되기 전입니다", body: esc(obs.why) }) : ""}
+    ${answer}
+    ${stats}
+
+    ${U.chartCard({ id: "c-finish", title: `이 속도면 닿나 — 방법마다 ${month} 월말 도착 지점과 목표`, size: "sm", aside: tags(["human", "auto"]),
+      subtitle: `막대 = 이달 누적 + 남은 ${fc.days_left}일을 방법대로 채운 월말 값(자동 계산), 세로선 = 목표(사람이 정함, rules/targets.yaml). 막대 끝과 세로선 사이가 목표까지 남은 금액입니다`,
+      source })}
+
+    ${U.chartCard({ id: "c-pace", title: `${month} 누적 ${fc.name} · 목표선 · 시나리오`, size: "lg", aside: tags(["human", "auto"]),
+      subtitle: `기준일 ${F.date(fc.as_of)}(주간 주기 끝)까지는 실제 누적, 그 뒤는 정해 둔 방법으로 남은 날을 채운 누적입니다(자동 계산). 끝 이름표의 %는 목표 대비. 점점선은 남은 날 매일 ${req.daily == null ? "—" : val(req.daily)}씩이면 닿는 길입니다`,
+      legend: [{ label: `이달 누적 (${F.date(fc.as_of)}까지)`, color: "var(--series-1)" }]
+        .concat(methods.map((s, i) => ({ label: s.label, kind: "dash", color: `var(--series-${i + 2})` })))
+        .concat(req.daily == null ? [] : [{ label: "목표에 닿는 페이스", kind: "dash", color: "var(--ink-2)" }])
+        .concat(tg ? [{ label: "목표 (사람이 정함)", color: "var(--ink)" }] : []),
+      source })}
+
+    <section class="grid">
+      <section class="card span-12">
+        <div class="card__head"><div><h3 class="card__title">시나리오 비교 ${U.srcTag("human")} ${U.srcTag("auto")}</h3><p class="card__sub">방법은 rules/forecast.yaml(사람이 정함), 값은 자동 계산 · 월말 값 = 이달 누적 + 남은 ${fc.days_left}일을 채운 값 · 마지막 열은 «${esc(req.label || "")}»가 그 방법의 하루 평균보다 얼마나 높은지</p></div></div>
+        <div class="card__body"><div id="t-scn"></div></div>
+        ${U.sourceFooter(source)}
+      </section>
+    </section>
+    ${dv ? driversSection() : ""}
+    <section class="grid">
+      <section class="card span-12">
+        <div class="card__head"><div><h3 class="card__title">근거 문장 ${U.srcTag("auto")}</h3><p class="card__sub">스냅샷 forecast.evidence — 숫자만 옮긴 문장</p></div></div>
+        <div class="card__body">${U.sentences(fc.evidence)}
+          <p class="muted" style="margin-top:12px;font-size:12.5px">누적 ${obs.ok ? "확정" : "확정 전"} — ${esc(obs.why || "")}</p>
+          <p class="muted" style="margin-top:8px;font-size:12.5px">${esc(((v.limits || []).find((l) => l.metric === fc.metric && /월말 전망/.test(l.text)) || {}).text || fc.note)}</p>
+        </div>
+      </section>
+    </section>
+  `);
+
+  EA.charts.finish("#c-finish", fc, { short: SM });
+  EA.charts.pace("#c-pace", fc, { short: SM });
+
+  const rows = methods.map((s, i) => Object.assign({}, s, { i, lead: s.id === b.id }));
+  U.dataTable("#t-scn", { caption: "시나리오 비교", rows, sortable: false, columns: [
+    { key: "label", label: "질문 · 방법", strong: true, format: (x, r) => `${swatch(r.i)} ${esc(x)}${r.lead ? ` <span class="status-pill status-pill--run">회의 기준</span>` : ""}<span class="cell-sub">${esc(how(r))}</span>` },
+    { key: "month_end", label: "월말", type: "num", format: (x, r) => (x == null ? `<span class="faint">${esc(r.why || "—")}</span>` : `<b>${val(x)}</b>`) },
+    { key: "vs_target_pct", label: "목표 대비", type: "num", format: (x) => (x == null ? "—" : `${F.num(x, 1)}%`) },
+    { key: "gap_to_target", label: "목표까지", type: "num", format: (x) => (x == null ? "—" : x > 0 ? val(x) : `${F.signed(x)}${esc(u)}`) },
+    { key: "remaining_daily", label: "남은 날 하루 평균", type: "num", format: (x) => val(x) },
+    { key: "need", label: "필요한 하루 매출이 더 높은 정도", type: "num", format: (x, r) => (cmp[r.id] ? F.pct(cmp[r.id].pct) : "—") },
+  ] });
+  if (dv) drawDrivers();
+
+  /* ---------- 왜 모자라나 (forecast.drivers · SCHEMA.md 10.1) ---------- */
+  function driversSection() {
+    const sp = dv.split, W = dv.who, X = dv.where;
+    const aov = v.metricById[dv.value_metric];
+    const segJ = aov ? (aov.segments || []).find((s) => s.dim === W.dim) : null;
+    const fu = segJ && X ? (segJ.followups || []).find((x) => x.id === (X.before_source || {}).id) : null;
+    const bw = (b.params || {}).window_label;
+    return `
+    <section class="section">
+      ${U.sectionHead("왜 모자라나", `매출 = 주문 수 × 객단가 · 이달(${rng(sp.now)}, ${sp.now.days}일)과 ${cl}(${rng(sp.before)}, ${sp.before.days}일)의 하루 평균을 비교합니다. ${cl}은 «${b.label}»의 ${bw || "창"}과 다른 기간이고, 6주 판정(지난 주 → 이번 주)과도 다릅니다 — 아래 «비교 기간»`, tags(["auto", "human"]))}
+      <div class="grid">
+        <section class="card span-12" id="d-split">
+          <div class="card__head"><div><h3 class="card__title">차이가 어디서 생겼나 — 하루 매출 폭포, ${esc(cl)} → 이달 ${U.srcTag("auto")}</h3>
+            <p class="card__sub"><b>목표 부족분을 나눈 것이 아닙니다.</b> 하루 매출이 ${esc(cl)} 평균에서 이달 평균으로 바뀐 차이 ${F.diff(sp.daily_revenue_diff, "원")}를 주문 수 몫과 객단가 몫으로 나눴습니다(중간값 분해, 두 몫의 합 = 차이).
+              목표까지 남은 금액(${esc(b.label)} ${b.gap_to_target == null ? "—" : val(b.gap_to_target)})은 위 «월말 도착 지점»에 있습니다</p></div></div>
+          <div class="card__body"><div id="c-split" class="chart" role="img" aria-label="하루 매출 폭포"></div><div id="t-split" style="margin-top:12px"></div></div>
+          ${U.sourceFooter({ definition: (v.defs[dv.value_metric] || {}).file, rule: "rules/forecast.yaml drivers", snapshot_at: v.meta.snapshot_at })}
+        </section>
+        <section class="card span-12" id="d-who">
+          <div class="card__head"><div><h3 class="card__title">어느 고객 — 고객 유형별 객단가, ${esc(cl)} → 이달 ${U.srcTag("auto")}</h3><p class="card__sub">회색 점 = ${esc(cl)}, 파란 점 = 이달 · 표의 레이트 몫 = 객단가 차이 × 비중, 믹스 몫 = 비중 차이 × 객단가 · 주문 ${F.num(dv.min_sample)}건 미만은 «표본 부족»</p></div></div>
+          ${U.legend([{ label: `${cl} (${rng(sp.before)})`, kind: "box", color: "var(--series-muted)" }, { label: `이달 (${rng(sp.now)})`, kind: "box", color: "var(--series-1)" }])}
+          <div class="card__body"><div id="c-who" class="chart" style="height:${70 + 48 * W.rows.length}px" role="img" aria-label="고객 유형별 객단가"></div><div id="t-who" style="margin-top:12px"></div></div>
+        </section>
+        ${X ? `<section class="card span-12" id="d-where">
+          <div class="card__head"><div><h3 class="card__title">어느 채널 — ${esc(X.segment)} 고객 객단가, 내려가기 전 → 이달 ${U.srcTag("auto")} ${U.srcTag("human")}</h3>
+            <p class="card__sub">내려가기 전 = ${X.before_source.kind === "followups" ? `확인 사항 ${esc(X.before_source.id)}을(를) 남긴 날(${F.date(X.before_source.opened)}, 사람이 정함) 바로 앞 ${dv.rules.compare_weeks}주` : esc(cl)} ${rng(X.before)} · 이달 ${rng(X.now)}
+              · ${esc(X.segment)} 고객 전체 ${F.value(X.before.value, "원")} → ${F.value(X.now.value, "원")} (${F.pct(X.change_pct)}) · 표본이 있는 ${esc(X.dim_name)} ${X.n_sample_ok}곳 가운데 ${X.n_down}곳에서 낮음</p></div></div>
+          <div class="card__body">
+            <div class="duo">
+              <div><h4>차이 몫 — ${esc(X.segment)} 객단가 차이 ${F.diff(X.now.value - X.before.value, "원")}를 ${esc(X.dim_name)}로 나눔</h4><p>레이트 몫 = ${esc(X.dim_name)} 객단가 차이 × 두 기간 주문 비중 평균. 순서 = 몫이 큰 순서</p>
+                <div id="c-where-part" class="chart" style="height:${40 + 34 * X.rows.length}px" role="img" aria-label="채널별 차이 몫"></div></div>
+              <div><h4>객단가 — 내려가기 전 → 이달</h4><p>회색 점 = 내려가기 전, 파란 점 = 이달 · 주문 ${F.num(dv.min_sample)}건 미만은 점 대신 «표본 부족»</p>
+                <div id="c-where" class="chart" style="height:${40 + 34 * X.rows.length}px" role="img" aria-label="채널별 객단가"></div></div>
+            </div>
+            <div id="t-where" style="margin-top:12px"></div></div>
+        </section>` : ""}
+        <section class="card span-12" id="d-judge">
+          <div class="card__head"><div><h3 class="card__title">6주 판정에서 가져온 것 ${U.srcTag("judge")}</h3><p class="card__sub">같은 스냅샷의 변화 판정 · 기여도 분석 · 다음 주 확인 사항 — 지난 주(${rng({ start: v.meta.prev_start, end: v.meta.prev_end })}) → 이번 주(${rng({ start: v.meta.period_start, end: v.meta.period_end })})를 비교합니다</p></div></div>
+          <div class="card__body">
+            ${aov ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><b>${esc(aov.name)}</b>${U.verdictBadge(aov.verdict)}<span class="muted">${esc(aov.reason || "")}</span></div>${U.sentences(aov.evidence)}` : ""}
+            ${segJ ? `<div id="t-judge-seg" style="margin-top:10px"></div>` : ""}
+            ${fu ? `<div style="margin-top:12px">${U.kv([
+              ["확인 사항 · 사람이 정함", esc(fu.id), `${fu.segment} · ${F.date(fu.opened.period)} 시작 주에 남김 ${fu.owner ? "· 담당 " + fu.owner : "· 담당자 비어 있음"}`],
+              ["상태 · 6주 판정", esc(fu.label), fu.why],
+              ["남길 때 → 최신 · 6주 판정", `${F.value(fu.opened.value, "원")} → ${F.value(fu.latest.value, "원")}`, `종료 기준 ${F.value(fu.close_when.min, "원")} 이상`]])}</div>` : ""}
+          </div>
+        </section>
+        <section class="card span-12">
+          <div class="card__head"><div><h3 class="card__title">비교 기간</h3><p class="card__sub">같은 «객단가» · «8주»라도 출처마다 비교한 기간이 다릅니다</p></div></div>
+          <div class="card__body"><div id="t-periods"></div>
+            <p class="muted" style="margin-top:10px;font-size:12.5px">6주 판정은 지난 주와 이번 주를 비교합니다. 두 주 모두 확인 사항을 남긴 ${fu ? F.date(fu.opened.period) : "날"} 이후라, 주끼리 비교한 차이와 이 페이지의 «${esc(cl)} → 이달» · «내려가기 전 → 이달» 차이는 같은 크기로 읽지 않습니다.</p></div>
+        </section>
+      </div>
+    </section>`;
+  }
+
+  function drawDrivers() {
+    const sp = dv.split, W = dv.who, X = dv.where;
+    const unitOf = (id) => (id === "orders" ? "건" : "원");
+    const po = sp.parts.find((p) => p.id === "orders"), pv = sp.parts.find((p) => p.id === "value");
+    EA.charts.waterfall("#c-split", [
+      { label: `${cl} 하루 매출`, value: sp.before.daily_revenue, kind: "total" },
+      { label: `${po.label} 몫`, value: po.amount, kind: "delta" },
+      { label: `${pv.label} 몫`, value: pv.amount, kind: "delta" },
+      { label: "이달 하루 매출", value: sp.now.daily_revenue, kind: "total" }], { unit: "원", short: SM });
+    U.dataTable("#t-split", { caption: "하루 매출 나누기", sortable: false, dense: true, rows: [
+      { name: "하루 매출", b: F.value(sp.before.daily_revenue, "원"), n: F.value(sp.now.daily_revenue, "원"), c: F.pct(sp.daily_revenue_pct), part: F.diff(sp.daily_revenue_diff, "원"), share: "100%" },
+    ].concat(sp.parts.map((p) => ({ name: `하루 ${p.label}`, b: F.value(p.before, unitOf(p.id), p.id === "orders" ? 1 : 0), n: F.value(p.now, unitOf(p.id), p.id === "orders" ? 1 : 0),
+      c: F.pct(p.change_pct), part: F.diff(p.amount, "원"), share: p.share == null ? "—" : `${F.num(p.share, 0)}%`, lead: p.id === dv.lead }))),
+      rowClass: (r) => (r.lead ? "row-pick" : ""), columns: [
+      { key: "name", label: "", strong: true }, { key: "b", label: cl, type: "num" }, { key: "n", label: "이달", type: "num" },
+      { key: "c", label: "변화", type: "num" }, { key: "part", label: "하루 매출 차이 몫", type: "num" }, { key: "share", label: "몫 비중", type: "num" }] });
+
+    const NS = (v.rules.display || {}).small_sample_text || "표본 부족";
+    EA.charts.dumbbell("#c-who", W.rows.map((r) => ({ label: r.segment, before: r.before.value, now: r.now.value, note: NS })),
+      { unit: "원", axisName: "객단가(원)", beforeName: cl, nowName: "이달" });
+    const segVal = (s, side) => (s[side].value == null ? `<span class="tag-insufficient">${EA.icon("warn")}${esc(NS)}</span>` : F.value(s[side].value, "원")) + `<span class="cell-sub">주문 ${F.num(s[side].orders)}건</span>`;
+    U.dataTable("#t-who", { caption: "고객 유형별 객단가", sortable: false, dense: true, rows: W.rows, rowClass: (r) => (r.segment === W.pick ? "row-pick" : ""), columns: [
+      { key: "segment", label: "고객 유형", strong: true, format: (x) => esc(x) + (x === W.pick ? ` <span class="status-pill status-pill--run">객단가가 내려간 고객</span>` : "") },
+      { key: "b", label: cl, type: "num", format: (x, r) => segVal(r, "before") },
+      { key: "n", label: "이달", type: "num", format: (x, r) => segVal(r, "now") },
+      { key: "change_pct", label: "변화", type: "num", format: (x) => (x == null ? "—" : F.pct(x)) },
+      { key: "rate_part", label: "레이트 몫", type: "num", format: (x) => F.diff(x, "원") },
+      { key: "mix_part", label: "믹스 몫", type: "num", format: (x) => F.diff(x, "원") }] });
+
+    if (X) {
+      // rows 는 레이트 몫 오름차순(스냅샷 순서) — 몫 막대와 덤벨이 같은 순서
+      const lab = (r) => r.segment + (X.top.includes(r.segment) ? ` (${X.top.indexOf(r.segment) + 1}위)` : r.sample_ok ? "" : ` (${NS})`);
+      EA.charts.contrib("#c-where-part", X.rows.map((r) => ({ label: lab(r), value: r.rate_part })), { unit: "원" });
+      EA.charts.dumbbell("#c-where", X.rows.map((r) => ({ label: lab(r), before: r.before.value, now: r.now.value, note: `이달 ${NS}` })),
+        { unit: "원", axisName: "객단가(원)", beforeName: "내려가기 전", nowName: "이달" });
+      U.dataTable("#t-where", { caption: "채널별 객단가", sortable: false, dense: true, rows: X.rows, rowClass: (r) => (X.top.includes(r.segment) ? "row-pick" : ""), columns: [
+        { key: "segment", label: X.dim_name, strong: true, format: (x) => esc(x) + (X.top.includes(x) ? ` <span class="status-pill status-pill--run">차이 몫 ${X.top.indexOf(x) + 1}위</span>` : "") },
+        { key: "b", label: `내려가기 전`, type: "num", format: (x, r) => segVal(r, "before") },
+        { key: "n", label: "이달", type: "num", format: (x, r) => segVal(r, "now") },
+        { key: "change_pct", label: "변화", type: "num", format: (x) => (x == null ? "—" : F.pct(x)) },
+        { key: "rate_part", label: `레이트 몫(${esc(X.segment)} 객단가 기준)`, type: "num", format: (x) => F.diff(x, "원") }] });
+    }
+
+    const aov = v.metricById[dv.value_metric];
+    const segJ = aov ? (aov.segments || []).find((s) => s.dim === W.dim) : null;
+    if (segJ) U.dataTable("#t-judge-seg", { caption: "6주 판정 — 고객 유형", sortable: false, dense: true, rows: segJ.all, columns: [
+      { key: "segment", label: "고객 유형", strong: true },
+      { key: "previous", label: "지난 주", type: "num", format: (x) => F.value(x, "원") },
+      { key: "value", label: "이번 주", type: "num", format: (x) => F.value(x, "원") },
+      { key: "contribution", label: "기여", type: "num", format: (x) => F.diff(x, "원") }] });
+
+    const H = v.raw.history_periods || [];
+    const prow = (label, start, end, tag, note) => ({ label, range: start && end ? F.range(start, end) : (start || "—"), tag, note: note || "" });
+    const fuItem = segJ && X ? (segJ.followups || []).find((x) => x.id === (X.before_source || {}).id) : null;
+    const bp = b.params || {};
+    const rows = dv.periods.map((p) => prow(p.label, p.start, p.end, p.tag, p.source ? `${p.source.file} ${p.source.id || ""}의 opened` : p.id === "compare" ? "rules/forecast.yaml compare_weeks · compare_label" : "1일 ~ 기준일"))
+      .concat(bp.window ? [prow(`${bp.window_label || "직전 " + bp.weeks + "주"}(«${b.label}»의 같은 요일 평균)`, bp.window[0], bp.window[1], "human", "rules/forecast.yaml baseline — 이달 날짜가 섞임")] : [])
+      .concat([prow("6주 판정 · 이번 주", v.meta.period_start, v.meta.period_end, "judge", "변화 판정 · 기여도 분석"),
+        prow("6주 판정 · 지난 주", v.meta.prev_start, v.meta.prev_end, "judge", "변화 판정 · 기여도 분석"),
+        prow(`6주 판정 · 직전 ${H.length}주(관리 한계)`, null, null, "judge", H.length ? `${F.dateFull(H[0])} 시작 주 ~ ${F.dateFull(H[H.length - 1])} 시작 주` : "")])
+      .concat(fuItem ? [prow(`확인 사항 ${fuItem.id}을(를) 남긴 주`, fuItem.opened.period, null, "human", "rules/followups.yaml")] : []);
+    rows.forEach((r) => { if (r.range === "—" && r.note) { r.range = r.note; r.note = "관리 한계 · 평소 범위"; } if (r.range && !/~|\./.test(r.range)) r.range = F.dateFull(r.range) + " 시작 주"; });
+    U.dataTable("#t-periods", { caption: "비교 기간", sortable: false, dense: true, rows, columns: [
+      { key: "label", label: "무엇", strong: true, wrap: true }, { key: "range", label: "기간", wrap: true },
+      { key: "tag", label: "출처", format: (x) => U.srcTag(x) }, { key: "note", label: "", wrap: true, format: (x) => `<span class="muted">${esc(x)}</span>` }] });
+  }
+});
+</script>
+</body>
+</html>

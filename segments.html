@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>기여도 분석</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/print.css" media="print">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+<script src="assets/common.js"></script>
+</head>
+<body>
+<div class="app">
+  <nav class="nav" id="ea-nav" aria-label="페이지"></nav>
+  <div class="main">
+    <header class="topbar" id="ea-topbar"></header>
+    <main class="page" id="ea-page"></main>
+  </div>
+</div>
+<script>
+// «배» · % 의 기본 자릿수(둘째 자리)는 공통 서식(assets/common.js F.dec)이 정한다.
+// 기여 막대는 작은 기여가 0으로 보이지 않게 이 페이지에서만 소수 셋째 자리로 늘린다
+(() => {
+  const F = EA.fmt, diff = F.diff;
+  F.diff = (x, u, d) => diff(x, u, (u === "배" && !d) || (u === "%" && d === 2) ? 3 : d);
+})();
+
+EA.boot({ id: "segments", title: "기여도 분석", group: "보기" }, (v) => {
+  const U = EA.ui, F = EA.fmt, M = v.meta, esc = EA.esc;
+  if (!v.modules.segments) { EA.html("#ea-page", `<section class="card">${U.notBuilt("segments")}</section>`); return; }
+  const small = (v.rules.display || {}).small_sample_text || "표본 부족";
+  const R = v.rules.change || {};
+  const rank = { real: 0, hold: 1, noise: 2 };
+  const ms = v.metrics.slice().sort((a, b) => (rank[a.verdict] ?? 3) - (rank[b.verdict] ?? 3));   // 같은 판정은 스냅샷 순서
+  const split = (m) => m.show && m.segments.some((s) => s.all.length);   // 숨기는 값은 분해도 보이지 않는다
+  const digits = (u) => (u === "%" || u === "배" ? 3 : 0);               // 기여 · 믹스 효과의 소수 자릿수
+  const by = (x, u) => F.diff(x, u, digits(u));
+  const readAs = (m) => m.gray ? "원천 데이터를 확인하기 전에는 말하지 않음"
+    : m.verdict === "real" ? "어디서 움직였는지 말해도 됨"
+    : m.verdict === "noise" ? "참고 — 변화라고 말하지 않음"
+    : m.verdict === "hold" ? "참고 — 아직 말할 수 없음" : "참고 — 판정 전";
+  const dimsOf = (m) => split(m) ? m.segments.filter((s) => s.top.length).map((s) =>
+    `<span class="cell-sub"><code>${esc(s.dim)}</code> ${esc(s.top[0].segment)} ${esc(by(s.top[0].contribution, m.unit))}</span>`).join("")
+    : `<span class="faint">${esc(m.hiddenText || "분해하지 않음")}</span>`;
+
+  // 다음 주 확인 사항 — 스냅샷 segments[].followups 그대로. 값 비교 · 상태는 화면에서 다시 하지 않는다
+  const todo = v.metrics.flatMap((m) => m.segments.flatMap((s) => (s.followups || []).map((f) => Object.assign({ m, dim: s.dim }, f))))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const tally = Object.entries(todo.reduce((o, f) => Object.assign(o, { [f.label]: (o[f.label] || 0) + 1 }), {}))
+    .map(([label, n]) => `${label} ${n}`).join(" · ");
+  const exact = (x, u) => (x == null ? "—" : F.value(x, u, digits(u)));
+  const range = (c, u) => [c.min != null ? `${exact(c.min, u)} 이상` : "", c.max != null ? `${exact(c.max, u)} 이하` : ""].filter(Boolean).join(" · ");
+  const week = (p) => `${F.date(p)} 시작 ${M.unit_word === "주" ? "주" : "달"}`;
+  const pill = { waiting: "hold", open: "warn", done: "pass", unknown: "off" };
+
+  EA.html("#ea-page", `
+    <section class="card">
+      <div class="card__head"><div><h2 class="card__title">${esc(M.compare_label)} 대비 차이, 어느 세그먼트에서 났나</h2><p class="card__sub">${esc(M.period_label)} · 비교 ${esc(M.prev_label || "")} · 지표를 누르면 아래에 분해가 열립니다</p></div></div>
+      <div class="card__body" style="display:grid;gap:var(--s4)">
+        <div id="t-summary"></div>
+        ${U.sentences(["기여는 차이가 난 위치를 말하며 왜 움직였는지는 말하지 않습니다", "차원마다 같은 대상을 다르게 나눈 것이므로 차원끼리 더하지 않습니다", "한 차원 안에서는 세그먼트 기여를 모두 더하면 전체 차이가 됩니다"])}
+      </div>
+      ${U.sourceFooter({ rule: M.judge_rule, snapshot_at: M.snapshot_at })}
+    </section>
+    ${todo.length ? `<section class="card" id="followups">
+      <div class="card__head"><div><h2 class="card__title">다음 주 확인 사항</h2><p class="card__sub">${F.num(todo.length)}건 · ${esc(tally)} · 종료 기준은 항목을 남길 때 정한 숫자이고, 상태는 파이프라인이 매깁니다</p></div></div>
+      <div class="card__body"><div id="t-followups"></div></div>
+      ${U.sourceFooter({ rule: "rules/followups.yaml", snapshot_at: M.snapshot_at })}
+    </section>` : ""}
+    <div id="chips"></div>
+    <div id="detail" style="display:grid;gap:var(--s4);grid-template-columns:minmax(0,1fr)"></div>
+    <footer class="page__foot"><span>스냅샷 <code>${esc(v.file)}</code></span><span>스냅샷 시각 ${esc(F.datetime(M.snapshot_at))}</span></footer>
+  `);
+
+  U.dataTable("#t-summary", { caption: "지표별 기여가 가장 큰 세그먼트", rows: ms, sortable: false, columns: [
+    { key: "name", label: "지표", strong: true, format: (x, r) => `<a href="${esc(EA.link("segments.html", { metric: r.id }))}" data-open="${esc(r.id)}">${esc(x)}</a>` },
+    { key: "verdict", label: "판정", format: (x, r) => `${U.verdictBadge(x)}<span class="cell-sub">${esc(readAs(r))}</span>` },
+    { key: "change", label: "변화", type: "num", format: (x, r) => (r.show ? esc(U.changeText(r)) : "—") },
+    { key: "top", label: "차원별 기여 절댓값 1위", wrap: true, format: (x, r) => dimsOf(r) },
+  ] });
+
+  if (todo.length) U.dataTable("#t-followups", { caption: "다음 주 확인 사항", rows: todo, dense: true, columns: [
+    { key: "id", label: "항목", format: (x) => `<span style="white-space:nowrap">${esc(x)}</span>` },
+    { key: "segment", label: "지표 · 세그먼트", strong: true, sortValue: (r) => `${r.m.name} ${r.dim} ${r.segment}`,
+      format: (x, r) => `${esc(r.m.name)} · ${esc(x)}<span class="cell-sub"><code>${esc(r.dim)}</code></span>` },
+    { key: "opened", label: "남긴 값", type: "num", sortValue: (r) => r.opened.value,
+      format: (x, r) => `${esc(exact(x.value, r.m.unit))}<span class="cell-sub">${esc(week(x.period))}${x.below_normal == null ? "" : x.below_normal ? " · 자체 관리 한계 아래" : " · 자체 관리 한계 안"}</span>` },
+    { key: "close_when", label: "확인을 끝내는 값", type: "num", sortable: false, format: (x, r) => esc(range(x, r.m.unit)) },
+    { key: "latest", label: "최신 값", type: "num", sortValue: (r) => r.latest.value,
+      format: (x, r) => `${x.value == null ? `<span class="faint">값 없음 · ${esc(small)}</span>` : esc(exact(x.value, r.m.unit))}<span class="cell-sub">${esc(week(x.period))}${x.denominator != null ? ` · ${F.num(x.numerator)} / ${F.num(x.denominator)}` : ""}</span>` },
+    { key: "status", label: "상태", wrap: true, format: (x, r) => `${U.statusPill(pill[x] || "off", r.label)}<span class="cell-sub">${esc(r.why)}</span>` },
+    { key: "owner", label: "담당자", format: (x) => (x ? esc(x) : '<span class="faint">—</span>') },
+  ] });
+
+  /* ---------- 지표 하나 ---------- */
+  function mixCard(m) {
+    const rows = m.segments.filter((s) => s.decomposition).map((s) => Object.assign({ dim: s.dim }, s.decomposition));
+    if (!rows.length) return "";
+    const cf = m.checks.confounding || {}, limit = cf.threshold ?? (R.confounding || {}).mix_share_flag;
+    const state = !cf.top ? "차이가 없어 비중을 계산하지 않았습니다"
+      : cf.flag ? (m.verdict === "real" ? "믹스 비중이 기준 이상 — «믹스 효과» 표시" : "믹스 비중이 기준 이상 — 유의한 변화가 아니므로 표시를 붙이지 않음")
+      : "믹스 비중이 기준 미만";
+    return { rows, cf, html: `<section class="card">
+      <div class="card__head"><div><h3 class="card__title">믹스 효과 · 레이트 효과</h3><p class="card__sub">믹스 = 세그먼트 구성 비중이 바뀐 몫 · 레이트 = 세그먼트 안의 값이 바뀐 몫 · 기준 믹스 비중 ${esc(F.share(limit))} · ${esc(state)}</p></div></div>
+      <div class="card__body"><div id="t-mix"></div></div>
+      ${U.sourceFooter({ rule: M.judge_rule, note: "두 주기 중간값 식 — 믹스 + 레이트 = 전체 차이" })}
+    </section>` };
+  }
+
+  function dimCard(m, s, i) {
+    return `<section class="card" data-dim="${esc(s.dim)}">
+      <div class="card__head"><div><h3 class="card__title"><code>${esc(s.dim)}</code></h3><p class="card__sub">세그먼트 ${F.num(s.n_segments)}개 · 기여 절댓값 순 · 막대는 방향(오른쪽 늘어난 몫, 왼쪽 줄어든 몫)</p></div></div>
+      <div class="card__body" style="display:grid;gap:var(--s3);grid-template-columns:minmax(0,1fr)">
+        <div id="c-${i}" class="chart" style="height:${s.all.length * 30 + 20}px" role="img" aria-label="${esc(m.name)} ${esc(s.dim)} 세그먼트 기여"></div>
+        <div id="t-${i}"></div>
+        <p class="card__sub">세그먼트 기여 합 <b class="num">${esc(by(s.sum_of_contributions, m.unit))}</b> · 전체 차이 <b class="num">${esc(by(s.delta, m.unit))}</b></p>
+      </div>
+      ${U.sourceFooter(m.source)}
+    </section>`;
+  }
+
+  function columns(m, s) {
+    const ratio = !!s.decomposition;
+    // 값이 비어도(표본 부족 · 분모 0) 분자 / 분모는 보여 준다
+    const value = (num, den) => (x, r) => {
+      const text = x == null ? `<span class="faint">${esc(r.sample_ok === false ? small : "값 없음")}</span>` : esc(F.value(x, m.unit));
+      return ratio ? `${text}<span class="cell-sub">${F.num(r[num])} / ${F.num(r[den])}</span>` : text;
+    };
+    return [
+      { key: "segment", label: "세그먼트", strong: true },
+      { key: "previous", label: `${M.compare_label}${ratio ? " (분자 / 분모)" : ""}`, type: "num", format: value("previous_numerator", "previous_denominator") },
+      { key: "value", label: `${M.this_label}${ratio ? " (분자 / 분모)" : ""}`, type: "num", format: value("numerator", "denominator") },
+      ratio ? { key: "weight", label: "구성 비중", type: "num", format: (x, r) => `${F.share(r.previous_weight, 1)} → ${F.share(x, 1)}` } : null,
+      { key: "contribution", label: "기여", type: "num", format: (x) => esc(by(x, m.unit)), sortValue: (r) => r.contribution },
+      { key: "share_of_change", label: "차이 대비", type: "num", format: (x) => F.share(x, 1) },
+    ].filter(Boolean);
+  }
+
+  function open(id) {
+    const m = v.metricById[id] || ms[0], root = EA.$("#detail");
+    EA.charts.disposeIn(root);
+    EA.html("#chips", U.chips(ms.map((x) => ({ id: x.id, label: x.name })), m.id, "metric"));
+    const def = v.defs[m.id] || {}, shown = split(m), mix = shown ? mixCard(m) : "";
+    const notes = (v.limits || []).filter((x) => x.metric === m.id).map((x) => x.text);
+    if (shown && def.type === "ratio") notes.push(`세그먼트 값은 두 주기 모두 분모 ${F.num((def.min_sample || {}).value)} 이상, 사건 · 비사건 각 ${F.num((R.sample || {}).min_events)}건 이상일 때만 보여 줍니다. 그 밖에는 «${small}»이고 기여는 남깁니다`);
+    if (shown && def.type === "derived" && def.min_sample) notes.push(`세그먼트 값은 두 주기 모두 건수 ${F.num(Math.max(def.min_sample.value, (R.sample || {}).min_events || 0))} 이상일 때만 보여 줍니다. 그 밖에는 «${small}»이고 기여는 남깁니다`);
+    if (shown && def.type === "derived" && !def.min_sample) notes.push("분모가 금액이라 세그먼트의 건수 기준이 없습니다. 값이 적은 건수에서 나온 세그먼트도 그대로 보입니다");
+    if (shown && m.segments.some((s) => s.decomposition)) notes.push("세그먼트별 유의성 검정은 하지 않았습니다. 기여가 있다고 그 세그먼트의 변화가 유의하다는 뜻은 아닙니다");
+
+    EA.html(root, `
+      <section class="card" id="m-${esc(m.id)}" data-verdict="${esc(m.verdict)}">
+        <div class="card__head"><div><h3 class="card__title">${esc(m.name)}</h3><p class="card__sub">${esc(m.reason || "")}</p></div><div class="tagrow">${U.verdictBadge(m.verdict)}${m.flags.map((f) => `<span class="verdict verdict--flag">${EA.icon("flag")}${esc(f)}</span>`).join(" ")}</div></div>
+        <div class="card__body" style="display:grid;gap:var(--s4)">
+          ${m.gray ? U.alertBand("gate", { title: m.display.gray_text || "원천 데이터 확인 필요", body: esc((m.display.blocked_tables || []).join(", ")) }) : ""}
+          ${m.verdict !== "real" && shown ? U.alertBand("info", { title: readAs(m), body: "아래 분해는 계산 결과를 그대로 보인 것입니다" }) : ""}
+          ${!shown ? U.alertBand("sample", { title: m.hiddenText || "분해하지 않았습니다", body: "이번 또는 지난 주기 값을 보여 주지 않거나 원천 범위 밖이라 나누지 않습니다" }) : ""}
+          ${U.kv([[M.compare_label, m.show ? U.metricValue(m, "previous") : "—"], [M.this_label, U.metricValue(m, "current")], ["변화", m.show ? esc(U.changeText(m)) : "—"], ["읽는 법", esc(readAs(m))]])}
+          ${notes.length ? U.sentences(notes) : ""}
+        </div>
+        ${U.sourceFooter(Object.assign({ rule: M.judge_rule }, m.source))}
+      </section>
+      ${mix ? mix.html : ""}
+      ${shown ? m.segments.map((s, i) => dimCard(m, s, i)).join("") : ""}
+    `);
+
+    if (mix) U.dataTable("#t-mix", { caption: "차원별 믹스 · 레이트 효과", rows: mix.rows, sortable: false, dense: true, columns: [
+      { key: "dim", label: "차원", strong: true, format: (x) => `<code>${esc(x)}</code>${mix.cf.top && mix.cf.top.dim === x ? '<span class="cell-sub">믹스 비중이 가장 큼</span>' : ""}` },
+      { key: "mix_pp", label: "믹스 효과", type: "num", format: (x) => esc(by(x, m.unit)) },
+      { key: "rate_pp", label: "레이트 효과", type: "num", format: (x) => esc(by(x, m.unit)) },
+      { key: "total_pp", label: "합 (전체 차이)", type: "num", format: (x) => esc(by(x, m.unit)) },
+      { key: "mix_share", label: "믹스 비중", type: "num", format: (x) => F.share(x, 1) },
+    ] });
+    if (shown) m.segments.forEach((s, i) => {
+      EA.charts.contrib(`#c-${i}`, s.all.map((r) => ({ label: r.segment, value: r.contribution })), { unit: m.unit });
+      U.dataTable(`#t-${i}`, { caption: `${m.name} ${s.dim}`, rows: s.all, dense: true, columns: columns(m, s) });
+    });
+    document.querySelectorAll("#chips [data-metric]").forEach((b) => b.addEventListener("click", () => select(b.dataset.metric)));
+  }
+
+  function select(id) {
+    const u = new URL(location.href); u.searchParams.set("metric", id); history.replaceState(null, "", u);
+    open(id);
+  }
+  document.querySelectorAll("[data-open]").forEach((a) => a.addEventListener("click", (e) => {
+    e.preventDefault(); select(a.dataset.open); EA.$("#chips").scrollIntoView();
+  }));
+  const asked = EA.param("metric");
+  open(v.metricById[asked] ? asked : ms[0].id);
+});
+</script>
+</body>
+</html>

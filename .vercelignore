@@ -1,0 +1,21 @@
+# Vercel 배포에서 빼는 파일. 이 파일은 GitHub 저장소에서는 빼 주지 않는다.
+
+# 내부 작업 설명 — 화면이 읽지 않는다
+README.md
+
+# 저장소 메타데이터 — Vercel 도 기본으로 빼지만 적어 둔다 (2026-12-09)
+.git/
+.vercelignore
+
+# 지금은 없지만 이 폴더에 생겨도 내보내지 않을 것
+.env
+.env.*
+.claude/
+CLAUDE.md
+*.log
+*.bak
+*.duckdb
+*.duckdb.wal
+__pycache__/
+.DS_Store
+Thumbs.db
